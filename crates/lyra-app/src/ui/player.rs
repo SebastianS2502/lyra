@@ -161,6 +161,7 @@ pub fn bar(s: &Lyra, lead: f32, width: f32, t: Theme) -> El {
                 "Player options",
                 28.0,
                 MenuTarget::Player,
+                t.text2,
                 t,
             ));
         }
@@ -281,7 +282,7 @@ fn now_subtitle(s: &Lyra, tr: &Track) -> String {
 }
 
 /// The Now Playing subtitle: the artist and album names as links to their pages. Tapping
-/// either leaves full screen and opens the page. A name without a catalog id stays plain
+/// either opens the page, which leaves full screen. A name without a catalog id stays plain
 /// text, and a station keeps its "Station · name" line.
 fn fs_subtitle(s: &Lyra, tr: &Track, font: rune::tok::TextStyle, width: f32) -> El {
     let plain = |label: &str| {
@@ -296,23 +297,28 @@ fn fs_subtitle(s: &Lyra, tr: &Track, font: rune::tok::TextStyle, width: f32) -> 
     if s.queue.station().is_some() {
         return plain(&now_subtitle(s, tr));
     }
+    // A link rests at the subtitle's colour and turns full white while hovered or focused,
+    // as menu rows do. `hover_brightness` can't do this: it scales RGB, and white is already
+    // at the top.
     let link = |key: &str, label: &str, page: Option<Page>| {
         let t = text(label)
             .font(font)
             .color(Color::WHITE.alpha(0.68))
             .shrink()
+            .min_w(0.0)
             .truncate();
         match page {
-            Some(page) => t
+            Some(page) => row()
                 .key(key)
+                .shrink()
+                .min_w(0.0)
                 .role("link")
+                .label(label)
                 .focusable(true)
                 .cursor(Cursor::Pointer)
-                .hover_brightness(1.25)
-                .on_press(move |s: &mut Lyra| {
-                    s.fullscreen = false;
-                    s.go(page.clone());
-                }),
+                .hover_group()
+                .on_press(move |s: &mut Lyra| s.go(page.clone()))
+                .child(t.group_color(Color::WHITE)),
             None => t,
         }
     };
@@ -1407,19 +1413,17 @@ fn fs_tabs(s: &Lyra, g: &Theme) -> El {
                     .a11y_hidden(),
             )
             .child(
-                el().key("fs-more")
-                    .size(28.0, 28.0)
-                    .center()
-                    .radius(14.0)
-                    .hover(Color::WHITE.alpha(0.10))
-                    .press(Color::WHITE.alpha(0.18))
-                    .role("button")
-                    .label("Track options")
-                    .focusable(true)
-                    .on_press(move |s: &mut Lyra, tx: &mut rune::Tx| {
-                        menu::open(s, tx, target.clone(), "fs-more".into());
-                    })
-                    .child(ic(&icons::MORE, 15.0, Color::WHITE.alpha(0.82))),
+                menu::more_button(
+                    "fs-more".into(),
+                    "Track options",
+                    28.0,
+                    target,
+                    Color::WHITE.alpha(0.82),
+                    *g,
+                )
+                // The same highlight as the tabs beside it.
+                .hover(Color::WHITE.alpha(0.10))
+                .press(Color::WHITE.alpha(0.18)),
             );
     }
     tabs
@@ -1670,9 +1674,8 @@ mod tests {
     }
 
     #[test]
-    fn now_playing_menu_submenus_mount_over_fullscreen() {
+    fn now_playing_menu_add_to_playlist_mounts_over_fullscreen() {
         let mut s = fullscreen_player();
-        s.sync = true;
         s.boot();
         let mut rt = Runtime::new(s, crate::ui::view, (1440.0, 900.0), Env::default());
         rt.frame(0.0);
@@ -1686,12 +1689,23 @@ mod tests {
             "Add to Playlist menu shows in full screen"
         );
         assert!(rt.state.fullscreen);
+    }
 
+    #[test]
+    fn now_playing_new_playlist_leaves_fullscreen_for_its_sheet() {
+        let mut s = fullscreen_player();
+        s.boot();
+        let mut rt = Runtime::new(s, crate::ui::view, (1440.0, 900.0), Env::default());
+        rt.frame(0.0);
+        rt.click("fs-more");
+        rt.frame(0.1);
+        rt.click("menu-add");
+        rt.frame(0.1);
         rt.click("add-pl-new");
         rt.frame(0.1);
         assert!(rt.state.new_playlist.is_some());
-        assert!(rt.find("new-playlist-name").is_some());
         assert!(!rt.state.fullscreen);
+        assert!(rt.find("new-playlist-name").is_some());
     }
 
     #[test]
@@ -1740,10 +1754,107 @@ mod tests {
         rt.click("fs-more");
         rt.frame(0.1);
         assert!(rt.state.menu.is_some());
-        rt.state.menu = None;
-        rt.frame(0.1);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.2);
+        assert!(rt.state.menu.is_none());
         rt.click("fs-artist-link");
         rt.frame(0.1);
         assert_eq!(rt.state.page, Page::Artist("artist-2".into()));
+    }
+
+    #[test]
+    fn now_playing_without_a_song_has_no_more_button() {
+        let mut s = fullscreen_player();
+        s.now = None;
+        let mut rt = Runtime::new(s, crate::ui::view, (1440.0, 900.0), Env::default());
+        rt.frame(0.0);
+        assert!(rt.find("fs-tabs").is_some());
+        assert!(rt.find("fs-more").is_none());
+    }
+
+    #[test]
+    fn now_playing_station_keeps_its_subtitle_and_blocks_queueing() {
+        let mut s = Lyra::new(Backend::mock(), Saved::default());
+        s.sync = true;
+        s.go(Page::Radio);
+        s.play_station("ra.pop");
+        assert!(s.queue.station().is_some_and(|st| !st.station.is_stream()));
+        s.fullscreen = true;
+        let mut rt = Runtime::new(s, crate::ui::view, (1440.0, 900.0), Env::default());
+        rt.frame(0.0);
+        assert!(rt.find("fs-artist-link").is_none());
+        assert!(rt.find("fs-album-link").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Station · Pop Station")),
+            "the subtitle names the station"
+        );
+
+        rt.click("fs-more");
+        rt.frame(0.1);
+        let disabled = |rt: &Runtime<Lyra>, key: &str| {
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} is in the menu"))
+                .disabled
+        };
+        assert!(disabled(&rt, "menu-next"));
+        assert!(disabled(&rt, "menu-last"));
+        assert!(!disabled(&rt, "menu-info"));
+    }
+
+    #[test]
+    fn escape_closes_the_menu_before_now_playing() {
+        let mut rt = Runtime::new(
+            fullscreen_player(),
+            crate::ui::view,
+            (1440.0, 900.0),
+            Env::default(),
+        );
+        rt.on_key = Some(crate::keys::on_key);
+        rt.frame(0.0);
+        rt.click("fs-more");
+        rt.frame(0.1);
+        assert!(rt.state.menu.is_some());
+
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.2);
+        assert!(rt.state.menu.is_none());
+        assert!(rt.find("menu-items").is_none());
+        // Escape stops at the menu: the lyrics panel and Now Playing stay open.
+        assert!(rt.state.fullscreen);
+        assert_eq!(rt.state.fs_panel, Panel::Lyrics);
+    }
+
+    #[test]
+    fn sound_popovers_mount_over_fullscreen() {
+        let mut s = fullscreen_player();
+        s.toggle_output_picker();
+        let mut rt = Runtime::new(s, crate::ui::view, (1440.0, 900.0), Env::default());
+        rt.frame(0.0);
+        assert!(
+            rt.find("output-popover").is_some(),
+            "Audio Output shows in full screen"
+        );
+
+        assert!(rt.state.fullscreen);
+
+        let mut s = fullscreen_player();
+        s.open_equalizer();
+        let mut rt = Runtime::new(s, crate::ui::view, (1440.0, 900.0), Env::default());
+        rt.frame(0.0);
+        assert!(
+            rt.find("eq-sheet").is_some(),
+            "Equalizer shows in full screen"
+        );
+        assert!(rt.state.fullscreen);
     }
 }
