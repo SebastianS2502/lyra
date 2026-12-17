@@ -137,19 +137,30 @@ pub fn view(s: &Lyra, cx: &mut Cx<Lyra>) -> El {
         );
     }
     if s.fullscreen {
-        return with_toast(
-            root.child(player::fullscreen(
-                s,
-                w,
-                h,
-                chrome_lead,
-                chrome_trail,
-                cx.is_reduced_motion(),
-                t,
-            )),
+        let mut root = root.child(player::fullscreen(
             s,
+            w,
+            h,
+            chrome_lead,
+            chrome_trail,
+            cx.is_reduced_motion(),
             t,
-        );
+        ));
+        // The track "…" menu hangs from top-bar buttons in full screen too, so its popover,
+        // Add to Playlist submenu, Get Info sheet and New Playlist sheet mount over it.
+        if let Some(m) = &s.menu {
+            root = root.child(menu::popover(s, m, t));
+        }
+        if let Some(sheet) = &s.info_sheet {
+            root = root.child(info::info_sheet(s, sheet, w, t));
+        }
+        if let Some(add) = &s.add_playlist {
+            root = root.child(add_playlist::menu(s, add, t));
+        }
+        if let Some(editor) = &s.new_playlist {
+            root = root.child(new_playlist::sheet(s, editor, t));
+        }
+        return with_toast(root, s, t);
     }
     let sh = shell_layout(w, s.sidebar_open, s.sidebar_overlay);
     let avail_w = w - sh.lead;

@@ -334,11 +334,13 @@ pub fn run(s: &mut Lyra, tx: &mut Tx, target: &MenuTarget, id: &str) {
         }
         ("album", MenuTarget::Track { track, .. }) => {
             if let Some(a) = &track.album_id {
+                s.fullscreen = false;
                 s.go(Page::Album(a.clone()));
             }
         }
         ("artist", MenuTarget::Track { track, .. }) => {
             if let Some(a) = &track.artist_id {
+                s.fullscreen = false;
                 s.go(Page::Artist(a.clone()));
             }
         }
